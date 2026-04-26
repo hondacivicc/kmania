@@ -48,6 +48,12 @@ Drop a folder into `skins/` with any of these files:
 | `press_anim.txt` | Key press animation |
 | `skin.json` | Name and animation FPS |
 
+## Long notes
+
+Long notes work differently than in osu!mania. In the original game you hold the key for the full duration and release at the end. In kmania you press at the head and press again at the tail, two separate inputs. This is a terminal limitation since curses can only detect key presses, not keys being held down.
+
+One-Tap Holds mode is available in settings, which simplifies long notes to a single tap on the head only.
+
 ## Default keybinds
 
 Play keys: `D F J K G H V`
