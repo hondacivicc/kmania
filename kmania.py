@@ -9,7 +9,7 @@ import json
 import os
 import subprocess
 import time
-from audio import HIT_SOUND_TEMPLATES
+from audio import AudioPlayer, HIT_SOUND_TEMPLATES
 from skins import SKINS_DIR, invalidate_skin, list_skins, load_skin
 from templates import RECT_W, TEMPLATES
 
@@ -34,6 +34,7 @@ DEFAULT_CONFIG: dict = {
     'song_volume': 0.8,
     'hitsound_volume': 0.14,
     'hitsound_template': 0,
+    'song_preview': True,
 }
 
 
@@ -280,6 +281,7 @@ def run_settings(stdscr, cfg: dict) -> dict | None:
         {'type': 'bool',   'label': 'Hit Rating',   'key': 'show_hit_rating',  'group': 'gameplay'},
         {'type': 'bool',   'label': 'Combo',        'key': 'show_combo',       'group': 'gameplay'},
         {'type': 'bool',   'label': 'One-Tap Holds','key': 'one_tap_holds',    'group': 'gameplay'},
+        {'type': 'bool',   'label': 'Song Preview', 'key': 'song_preview',     'group': 'gameplay'},
     ]
 
     def build_items() -> list[dict]:
@@ -684,15 +686,152 @@ def _bpm_label(bm) -> str:
     return f'{bm.bpm:.1f}'
 
 
-def run_beatmap_select(stdscr, title: str) -> str | None:
+# ── Global audio player state ──
+
+class _PlayerState:
+    """Tracks which song was last playing in song selection."""
+    srmap_path: str = ''
+
+_player_state = _PlayerState()
+
+_duration_cache: dict[str, float] = {}
+
+
+def _get_audio_duration(audio_path: str) -> float:
+    """Get audio file duration in seconds, cached."""
+    if not audio_path:
+        return 0.0
+    if audio_path in _duration_cache:
+        return _duration_cache[audio_path]
+    dur = 0.0
+    try:
+        result = subprocess.run(
+            ['ffprobe', '-v', 'error', '-show_entries', 'format=duration',
+             '-of', 'default=noprint_wrappers=1:nokey=1', audio_path],
+            capture_output=True, text=True, timeout=5)
+        dur = float(result.stdout.strip())
+    except Exception:
+        pass
+    _duration_cache[audio_path] = dur
+    return dur
+
+
+def _fmt_time(sec: float) -> str:
+    """Format seconds as M:SS."""
+    if sec <= 0:
+        return '--:--'
+    m, s = divmod(int(sec), 60)
+    return f'{m}:{s:02d}'
+
+
+SONG_STAT_PROVIDERS: list[tuple[str, any]] = [
+    ('Keys',   lambda bm, path: str(bm.num_lanes)),
+    ('Notes',  lambda bm, path: str(len(bm.notes))),
+    ('BPM',    lambda bm, path: _bpm_label(bm)),
+    ('Length', lambda bm, path: _fmt_time(_get_audio_duration(bm.resolve_audio(path)))),
+]
+
+
+def _draw_player_widget(stdscr, audio, srmap_title: str, audio_path: str, y: int, w: int) -> None:
+    """Draw audio player widget at the bottom of the screen."""
+    playing = audio.playing
+    pos = audio.position if (playing or audio._paused_at > 0) else 0.0
+    dur = _get_audio_duration(audio_path) if audio_path else 0.0
+    sym = '⏸' if playing else '▶'
+    controls = f' [Z◄] [,«] [{sym} SPC] [».]  [►X]'
+    pos_s = _fmt_time(pos)
+    dur_s = _fmt_time(dur) if dur > 0 else '--:--'
+    info = f'  ♪ {srmap_title}  {pos_s}/{dur_s}' if srmap_title else '  ♪ (no song)'
+    line = controls + info
+    sadd(stdscr, y, 0, line[:w - 1], curses.A_DIM)
+
+
+def _load_scores(bm_path: str) -> list[dict]:
+    """Load score entries for a given .srmap path."""
+    score_path = os.path.splitext(bm_path)[0] + '.score.json'
+    try:
+        with open(score_path) as f:
+            data = json.load(f)
+        return data.get('scores', [])
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def _draw_stats_panel(stdscr, bm_path: str, bm, rx: int, width: int, top: int, height: int) -> None:
+    rw = width - rx
+    if rw < 4:
+        return
+    scores = _load_scores(bm_path)
+    sadd(stdscr, top, rx, '│', curses.A_DIM)
+    sadd(stdscr, top, rx + 1, f' {bm.difficulty} — {bm.num_lanes}K'[:rw - 1], curses.A_BOLD | curses.color_pair(5))
+    row = top + 1
+
+    # ── Song statistics ──
+    sadd(stdscr, row, rx, '│', curses.A_DIM)
+    sadd(stdscr, row, rx + 1, ' Song stats:'[:rw - 1], curses.A_DIM | curses.A_BOLD)
+    row += 1
+    for label, getter in SONG_STAT_PROVIDERS:
+        if row >= height - 1:
+            break
+        try:
+            value = getter(bm, bm_path)
+        except Exception:
+            value = '?'
+        sadd(stdscr, row, rx, '│', curses.A_DIM)
+        sadd(stdscr, row, rx + 1, f'  {label:<8} {value}'[:rw - 1], curses.A_DIM)
+        row += 1
+    sadd(stdscr, row, rx, '│', curses.A_DIM)
+    row += 1
+
+    if not scores:
+        sadd(stdscr, row, rx + 1, ' No plays yet'[:rw - 1], curses.A_DIM)
+        return
+    sadd(stdscr, row, rx + 1, ' Best plays:'[:rw - 1], curses.A_DIM)
+    row += 1
+    ranks = ['1st', '2nd', '3rd', '4th', '5th']
+    for i, entry in enumerate(scores):
+        if row >= height - 1:
+            break
+        rank = ranks[i] if i < len(ranks) else f'#{i+1}'
+        line = f' {rank}  {entry["score"]:>8}  {entry["accuracy"]:>6.2f}%  {entry["date"]}'
+        sadd(stdscr, row, rx, '│', curses.A_DIM)
+        sadd(stdscr, row, rx + 1, line[:rw - 1], 0)
+        row += 1
+    if row < height - 1:
+        sadd(stdscr, row, rx, '│', curses.A_DIM)
+        row += 1
+    best = scores[0]
+    c = best.get('counts', {})
+    for judge, label in [('perfect', 'Perfect'), ('great', 'Great'), ('good', 'Good'), ('miss', 'Miss')]:
+        if row >= height - 1:
+            break
+        sadd(stdscr, row, rx, '│', curses.A_DIM)
+        sadd(stdscr, row, rx + 1, f'  {label:<8} {c.get(judge, 0):>5}'[:rw - 1], curses.A_DIM)
+        row += 1
+    while row < height - 1:
+        sadd(stdscr, row, rx, '│', curses.A_DIM)
+        row += 1
+
+
+def run_beatmap_select(stdscr, title: str, cfg: dict | None = None) -> str | None:
     """Show all songs with inline difficulty expansion. Returns path, 'new', or 'newdiff::<path>'."""
     from beatmap import Beatmap
-    stdscr.nodelay(False)
-    stdscr.timeout(-1)
+    if cfg is None:
+        cfg = load_config()
+    stdscr.nodelay(True)
+    stdscr.timeout(16)
     is_editor  = title == 'EDITOR'
     expanded   = -1   # song_idx currently expanded, -1 = none
     sel        = 0    # selection in flat item list
     scroll     = 0    # first visible item index
+    _preview_audio = AudioPlayer()
+    _preview_loaded_path = ''
+    _last_sel_key = None
+    _sel_changed_at = 0.0
+    PREVIEW_DELAY = 0.8
+    _preview_started = False
+    _player_title = ''
+    _player_audio_path = ''
 
     def build_items(songs):
         items = []
@@ -716,12 +855,30 @@ def run_beatmap_select(stdscr, title: str) -> str | None:
                 sel = i
                 break
 
+    def _find_sel_for_path(items, path):
+        """Find the sel index for a given .srmap path."""
+        for i, it in enumerate(items):
+            if it.get('type') == 'diff' and it['entry']['path'] == path:
+                return i
+        return 0
+
     while True:
         songs = Beatmap.grouped_maps()
         items = build_items(songs)
 
+        # Pre-select the currently playing song on first iteration
+        if not items or scroll == 0 and sel == 0 and expanded == -1 and _player_state.srmap_path:
+            for _g_idx, _group in enumerate(songs):
+                for _entry in _group['maps']:
+                    if _entry['path'] == _player_state.srmap_path:
+                        expanded = _g_idx
+                        items = build_items(songs)
+                        sel = _find_sel_for_path(items, _player_state.srmap_path)
+                        break
+
         height, width = stdscr.getmaxyx()
-        max_vis = max(1, height - 3)
+        list_w = max(20, width * 3 // 5)
+        max_vis = max(1, height - 4)
 
         sel    = max(0, min(sel, len(items) - 1))
         if sel < scroll:
@@ -735,7 +892,7 @@ def run_beatmap_select(stdscr, title: str) -> str | None:
 
         if not items:
             sadd(stdscr, height // 2,
-                 max(0, (width - 36) // 2),
+                 max(0, (list_w - 36) // 2),
                  'No beatmaps found. Open the Editor first.',
                  curses.A_DIM)
         else:
@@ -746,7 +903,7 @@ def run_beatmap_select(stdscr, title: str) -> str | None:
                 attr    = (curses.A_REVERSE | curses.A_BOLD) if is_sel else 0
 
                 if item['type'] == 'new':
-                    sadd(stdscr, ry, 2, '[ New beatmap ]'[:width - 4], attr)
+                    sadd(stdscr, ry, 2, '[ New beatmap ]'[:list_w - 4], attr)
 
                 elif item['type'] == 'song':
                     group   = item['group']
@@ -755,19 +912,74 @@ def run_beatmap_select(stdscr, title: str) -> str | None:
                     bpm_txt = bpms[0] if len(set(bpms)) == 1 else 'varied'
                     arrow   = '▼' if is_exp else '▶'
                     label   = f'{arrow} {group["title"]:<26}  {len(group["maps"])} diffs  BPM:{bpm_txt}'
-                    sadd(stdscr, ry, 2, label[:width - 4], attr)
+                    sadd(stdscr, ry, 2, label[:list_w - 4], attr)
 
                 elif item['type'] == 'newdiff':
-                    sadd(stdscr, ry, 6, '[ New difficulty ]'[:width - 8], attr)
+                    sadd(stdscr, ry, 6, '[ New difficulty ]'[:list_w - 8], attr)
 
                 elif item['type'] == 'diff':
                     bm_d  = item['entry']['beatmap']
                     off_s = f'  off:{bm_d.hit_offset:+d}ms' if bm_d.hit_offset else ''
                     label = (f'{bm_d.difficulty:<18}  Keys:{bm_d.num_lanes}'
                              f'  BPM:{_bpm_label(bm_d):<10}  {len(bm_d.notes)} notes{off_s}')
-                    sadd(stdscr, ry, 6, label[:width - 8], attr)
+                    sadd(stdscr, ry, 6, label[:list_w - 8], attr)
 
         cur = items[sel] if items else None
+
+        # ── Audio preview logic ──
+        if cfg.get('song_preview', True):
+            now = time.monotonic()
+            if cur and cur['type'] == 'diff':
+                entry = cur['entry']
+                sel_key = entry['path']
+                audio_path = entry['beatmap'].resolve_audio(entry['path'])
+                preview_sec = entry['beatmap'].preview_time
+            elif cur and cur['type'] == 'song':
+                group = cur['group']
+                sel_key = ('song', cur['song_idx'])
+                if group['maps']:
+                    first_entry = group['maps'][0]
+                    audio_path = first_entry['beatmap'].resolve_audio(first_entry['path'])
+                    preview_sec = first_entry['beatmap'].preview_time
+                else:
+                    audio_path = ''
+                    preview_sec = -1.0
+            else:
+                sel_key = None
+                audio_path = ''
+                preview_sec = -1.0
+
+            if sel_key != _last_sel_key:
+                _last_sel_key = sel_key
+                _sel_changed_at = now
+                _preview_started = False
+                _preview_audio.stop()
+
+            if (not _preview_started and audio_path
+                    and now - _sel_changed_at >= PREVIEW_DELAY):
+                _preview_started = True
+                if _preview_loaded_path != audio_path:
+                    _preview_audio.load(audio_path)
+                    _preview_loaded_path = audio_path
+                    _preview_audio.set_volume(cfg.get('song_volume', 0.8))
+                start_sec = preview_sec if preview_sec >= 0 else 0.0
+                _preview_audio.play(start_sec)
+                # Update global player state
+                if isinstance(sel_key, str):
+                    _player_state.srmap_path = sel_key
+                    _player_audio_path = audio_path
+                    _player_title = cur['entry']['beatmap'].display_title if cur['type'] == 'diff' else cur['group']['title']
+        else:
+            _preview_audio.stop()
+
+        # ── Draw stats panel (right side) ──
+        if not is_editor and cur and cur['type'] == 'diff':
+            _draw_stats_panel(stdscr, cur['entry']['path'], cur['entry']['beatmap'],
+                            list_w, width, 1, height)
+
+        # Draw player widget
+        _draw_player_widget(stdscr, _preview_audio, _player_title, _player_audio_path, height - 2, width)
+
         if cur and cur['type'] in ('diff', 'newdiff'):
             hint = '  ↑↓ navigate   Enter select   Backspace/Q collapse'
         elif cur and cur['type'] == 'song' and cur['song_idx'] == expanded:
@@ -778,6 +990,9 @@ def run_beatmap_select(stdscr, title: str) -> str | None:
         stdscr.refresh()
 
         ch = stdscr.getch()
+
+        if ch == curses.ERR:
+            continue
 
         if not items:
             if ch in (ord('q'), 27):
@@ -811,6 +1026,44 @@ def run_beatmap_select(stdscr, title: str) -> str | None:
             if expanded != -1:
                 collapse_to_song(items)
 
+        # Player controls
+        elif ch == ord(' '):
+            if _preview_audio.playing:
+                _preview_audio.pause()
+            elif _preview_started:
+                _preview_audio.resume()
+
+        elif ch == ord(','):
+            if _preview_audio.playing or _preview_started:
+                new_pos = max(0.0, _preview_audio.position - 10.0)
+                _preview_audio.position = new_pos
+
+        elif ch == ord('.'):
+            if _preview_audio.playing or _preview_started:
+                _preview_audio.position = _preview_audio.position + 10.0
+
+        elif ch in (ord('z'), ord('Z')):
+            # prev song
+            if songs:
+                curr_idx = expanded if expanded != -1 else 0
+                next_idx = (curr_idx - 1) % len(songs)
+                expanded = next_idx
+                _last_sel_key = None
+                _sel_changed_at = time.monotonic()
+                _preview_started = False
+                _preview_audio.stop()
+
+        elif ch in (ord('x'), ord('X')):
+            # next song
+            if songs:
+                curr_idx = expanded if expanded != -1 else 0
+                next_idx = (curr_idx + 1) % len(songs)
+                expanded = next_idx
+                _last_sel_key = None
+                _sel_changed_at = time.monotonic()
+                _preview_started = False
+                _preview_audio.stop()
+
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 
@@ -843,14 +1096,14 @@ def main(stdscr) -> None:
 
         elif state == 'rhythm':
             from rhythm import run_rhythm
-            choice = run_beatmap_select(stdscr, 'RHYTHM MODE')
+            choice = run_beatmap_select(stdscr, 'RHYTHM MODE', cfg)
             if choice and choice != 'new':
                 run_rhythm(stdscr, cfg, choice)
             state = 'menu'
 
         elif state == 'editor':
             from editor import run_editor
-            choice = run_beatmap_select(stdscr, 'EDITOR')
+            choice = run_beatmap_select(stdscr, 'EDITOR', cfg)
             if choice == 'new':
                 run_editor(stdscr, cfg, path=None)
             elif choice and choice.startswith('newdiff::'):

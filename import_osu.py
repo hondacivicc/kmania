@@ -133,6 +133,9 @@ def _make_srmap(osu_name: str, text: str, audio_path: str,
     timing = sections.get('TimingPoints', [])
     hitobjects = sections.get('HitObjects', [])
 
+    _preview_ms = int(general.get('PreviewTime', '-1'))
+    preview_time = _preview_ms / 1000.0
+
     mode = int(general.get('Mode', '0'))
     if mode != 3:
         raise ValueError(f'{osu_name}: only osu!mania maps are supported (Mode={mode})')
@@ -190,6 +193,7 @@ def _make_srmap(osu_name: str, text: str, audio_path: str,
         'bpm': round(bpm, 6),
         'offset': round(offset, 6),
         'num_lanes': num_lanes,
+        'preview_time': preview_time,
         'timings': timings,
         'notes': sorted(notes, key=lambda note: (note['beat'], note['lane'])),
     }

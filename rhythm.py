@@ -1,6 +1,6 @@
 """Rhythm game mode — notes fall to a hit zone, score by timing accuracy."""
 from __future__ import annotations
-import curses, json, os, time
+import curses, json, os, time, datetime
 from beatmap import Beatmap
 from audio   import AudioPlayer, HIT_SOUND_TEMPLATES, play_hit_sound
 from templates import RECT_W
@@ -26,6 +26,42 @@ ACCURACY_WEIGHTS = {
     'good': 100,
     'miss': 0,
 }
+
+SCORE_MAX_ENTRIES = 5
+
+
+def _score_path(bm_path: str) -> str:
+    base = os.path.splitext(bm_path)[0]
+    return base + '.score.json'
+
+
+def _load_scores(bm_path: str) -> list[dict]:
+    try:
+        with open(_score_path(bm_path)) as f:
+            data = json.load(f)
+        return data.get('scores', [])
+    except (OSError, json.JSONDecodeError, KeyError):
+        return []
+
+
+def _save_score(bm_path: str, score: int, counts: dict, max_combo: int) -> None:
+    accuracy = _accuracy_percent(counts)
+    entry = {
+        'score': score,
+        'accuracy': round(accuracy, 2),
+        'max_combo': max_combo,
+        'counts': dict(counts),
+        'date': datetime.date.today().isoformat(),
+    }
+    scores = _load_scores(bm_path)
+    scores.append(entry)
+    scores.sort(key=lambda x: x['score'], reverse=True)
+    scores = scores[:SCORE_MAX_ENTRIES]
+    try:
+        with open(_score_path(bm_path), 'w') as f:
+            json.dump({'scores': scores}, f, indent=2)
+    except OSError:
+        pass
 
 
 def _sadd(win, y, x, s, attr=0):
@@ -177,6 +213,14 @@ def _frame_budget(cfg: dict, default: int = 120) -> float:
     return 0.0 if value == 0 else 1.0 / max(1, int(value))
 
 
+def _draw_game_stats(stdscr, bm_title: str, score: int, counts: dict,
+                     max_combo: int, combo: int, w: int) -> None:
+    """Draw minimal stats overlay at the top of the screen."""
+    accuracy = _accuracy_percent(counts)
+    line = f' Score: {score:>8}   Acc: {accuracy:>6.2f}%   Combo: {combo}x / {max_combo}   P:{counts["perfect"]} G:{counts["great"]} O:{counts["good"]} M:{counts["miss"]}'
+    _sadd(stdscr, 0, 0, line[:w - 1], curses.A_DIM)
+
+
 def run_rhythm(stdscr, cfg: dict, bm_path: str) -> None:
     curses.curs_set(0)
     stdscr.timeout(0)
@@ -222,6 +266,7 @@ def run_rhythm(stdscr, cfg: dict, bm_path: str) -> None:
 
     press_effects: list[tuple] = []
     center_popup = None
+    show_stats = False  # Toggle with Tab key
 
     popup_duration = max(0.05, 30.0 / max(1.0, bm.bpm))
 
@@ -240,6 +285,8 @@ def run_rhythm(stdscr, cfg: dict, bm_path: str) -> None:
         note_times = [bm.beat_to_sec(n.beat) + _off for n in bm.notes]
         tail_times = [bm.beat_to_sec(n.end_beat) + _off if n.is_hold else note_times[i]
                       for i, n in enumerate(bm.notes)]
+        skip_silence_available = (note_times and note_times[0] > 7.0)
+        skip_to_time = max(0.0, note_times[0] - 2.0) if skip_silence_available else 0.0
         show_hit_rating = cfg.get('show_hit_rating', True)
         show_combo = cfg.get('show_combo', True)
         one_tap_holds = cfg.get('one_tap_holds', False)
@@ -333,8 +380,16 @@ def run_rhythm(stdscr, cfg: dict, bm_path: str) -> None:
                 break
             if ch == ord('q'):
                 audio.stop()
+                _save_score(bm_path, score, counts, max_combo)
                 _show_score(stdscr, bm.display_title, score, counts, max_combo)
                 return
+            if ch == ord('s') and skip_silence_available and ap < skip_to_time:
+                audio.position = skip_to_time
+                _lead_in = max(0.0, skip_to_time)
+                _lead_start = time.monotonic()
+                _audio_live = True
+            if ch == 9:  # Tab
+                show_stats = not show_stats
             if ch == 27:
                 if _audio_live:
                     audio.pause()
@@ -343,6 +398,7 @@ def run_rhythm(stdscr, cfg: dict, bm_path: str) -> None:
                 action = _run_pause_menu(stdscr, cfg, bm, bm_path)
                 if action == 'quit':
                     audio.stop()
+                    _save_score(bm_path, score, counts, max_combo)
                     _show_score(stdscr, bm.display_title, score, counts, max_combo)
                     return
                 if action == 'restart':
@@ -428,6 +484,9 @@ def run_rhythm(stdscr, cfg: dict, bm_path: str) -> None:
 
         stdscr.erase()
 
+        if show_stats:
+            _draw_game_stats(stdscr, bm.display_title, score, counts, max_combo, combo, w)
+
         accuracy = _accuracy_percent(counts)
         combo_hdr = f'   Combo:{combo:>4}' if show_combo else ''
         if ap < 0:
@@ -509,11 +568,12 @@ def run_rhythm(stdscr, cfg: dict, bm_path: str) -> None:
 
         if ap > (max(tail_times) + 3.0 if tail_times else 5.0):
             audio.stop()
+            _save_score(bm_path, score, counts, max_combo)
             _show_score(stdscr, bm.display_title, score, counts, max_combo)
             return
 
         tap_hint = 'once at start' if one_tap_holds else 'head and tail'
-        hold_hint = f' Q quit  Holds:{tap_hint}  -/= speed:{speed:.1f}x  [/] field:{field_width:.0%}'
+        hold_hint = f' Q quit  TAB stats  Holds:{tap_hint}  -/= speed:{speed:.1f}x  [/] field:{field_width:.0%}'
         _sadd(stdscr, h - 1, 0, hold_hint[:w - 1], curses.A_DIM)
         stdscr.refresh()
 

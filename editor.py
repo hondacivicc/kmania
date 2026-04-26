@@ -424,12 +424,16 @@ def _draw_right_panel(stdscr, bm, keybinds, cursor_beat, beats_visible,
           f' Beat:{cursor_beat:.3f}  {"♫" if audio_ok else "✗"}{off_s}', curses.A_DIM)
     _sadd(stdscr, top + 4, rx, f' {audio_name}'[:rw], curses.A_DIM)
 
+    prev_s = bm.preview_time
+    prev_str = f'{prev_s*1000:.0f}ms' if prev_s >= 0 else '(not set)'
+    _sadd(stdscr, top + 5, rx, f' Preview: {prev_str}'[:rw], curses.A_DIM)
+
     # Subdivision selector
-    _sadd(stdscr, top + 5, rx, ' Snap:', curses.A_DIM)
+    _sadd(stdscr, top + 6, rx, ' Snap:', curses.A_DIM)
     sx = rx + 6
     snap_values = _snap_family(subdivision)
     family_label = 'Triplet' if snap_values is TRIPLET_SUBDIVS else 'Straight'
-    _sadd(stdscr, top + 5, rx + 34, f' \\:{family_label}'[:max(0, rw - 34)], curses.A_DIM)
+    _sadd(stdscr, top + 6, rx + 34, f' \\:{family_label}'[:max(0, rw - 34)], curses.A_DIM)
     for key_n, div in zip('1234', snap_values):
         label = _snap_label(div)
         if div == subdivision:
@@ -437,17 +441,17 @@ def _draw_right_panel(stdscr, bm, keybinds, cursor_beat, beats_visible,
         else:
             attr = curses.A_DIM
         btn = f' {key_n}:{label} '
-        _sadd(stdscr, top + 5, sx, btn, attr)
+        _sadd(stdscr, top + 6, sx, btn, attr)
         sx += len(btn)
 
-    _sadd(stdscr, top + 6, rx, '─' * (rw - 1), curses.A_DIM)
+    _sadd(stdscr, top + 7, rx, '─' * (rw - 1), curses.A_DIM)
     if hold_starts:
         arms = '  '.join(
             f'{keybinds[lane].upper()}@{beat:.2f}'
             for lane, beat in sorted(hold_starts.items())
             if lane < len(keybinds)
         )
-        _sadd(stdscr, top + 7, rx, f' Hold armed: {arms}'[:rw], curses.color_pair(4) | curses.A_BOLD)
+        _sadd(stdscr, top + 8, rx, f' Hold armed: {arms}'[:rw], curses.color_pair(4) | curses.A_BOLD)
 
     keys = [
         ' ↑/↓  move snap',
@@ -470,11 +474,12 @@ def _draw_right_panel(stdscr, bm, keybinds, cursor_beat, beats_visible,
         ' S    save',
         ' Shift+lane hold note',
         ' DEL  erase beat',
+        ' V    set preview point',
         ' P    play@start',
         ' Q    quit',
     ]
     for i, line in enumerate(keys):
-        row = top + 8 + i
+        row = top + 9 + i
         if row >= h - 1:
             break
         _sadd(stdscr, row, rx, line[:rw], curses.A_DIM)
@@ -713,6 +718,17 @@ def run_editor(stdscr, cfg: dict, path: str | None = None, template_path: str | 
                 except ValueError:
                     pass
             start_input('Hit Offset (ms): ', str(bm.hit_offset), _hoff)
+        elif ch in (ord('v'), ord('V')):
+            if audio_ok and audio.playing:
+                bm.preview_time = audio.position
+                dirty = True
+                status = f'Preview point: {bm.preview_time*1000:.0f}ms'
+            elif audio_ok:
+                bm.preview_time = bm.beat_to_sec(cursor_beat)
+                dirty = True
+                status = f'Preview point: {bm.preview_time*1000:.0f}ms'
+            else:
+                status = 'No audio loaded — load audio first (A)'
         elif ch in (ord('t'), ord('T')):
             def _ttl(v):
                 nonlocal dirty

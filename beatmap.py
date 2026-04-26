@@ -44,6 +44,7 @@ class Beatmap:
     offset:     float = 0.0      # seconds before beat 0
     num_lanes:  int   = 4
     hit_offset: int   = 0        # per-map hit timing compensation in ms
+    preview_time: float = -1.0   # seconds into song for audio preview; -1 = not set
     timings:    list  = field(default_factory=list)
     notes:      list  = field(default_factory=list)
 
@@ -160,6 +161,7 @@ class Beatmap:
                 'offset':     self.offset,
                 'num_lanes':  self.num_lanes,
                 'hit_offset': self.hit_offset,
+                'preview_time': self.preview_time,
                 'timings':    [
                     {
                         'beat': round(tp.beat, 6),
@@ -196,6 +198,7 @@ class Beatmap:
             offset     = float(d.get('offset', 0.0)),
             num_lanes  = int(d.get('num_lanes', 4)),
             hit_offset = int(d.get('hit_offset', 0)),
+            preview_time = float(d.get('preview_time', -1.0)),
             timings    = [
                 TimingPoint(
                     float(tp.get('beat', 0.0)),
@@ -238,6 +241,7 @@ class Beatmap:
                 {
                     'title': bm.title,
                     'audio_file': bm.audio_file,
+                    'preview_time': bm.preview_time,
                     'maps': [],
                 },
             )
@@ -248,6 +252,7 @@ class Beatmap:
 
         songs = list(groups.values())
         for group in songs:
-            group['maps'].sort(key=lambda item: (item['beatmap'].num_lanes, item['beatmap'].difficulty.lower()))
+            group['maps'].sort(key=lambda item: (len(item['beatmap'].notes), item['beatmap'].difficulty.lower()))
+            group['preview_time'] = group['maps'][0]['beatmap'].preview_time if group['maps'] else -1.0
         songs.sort(key=lambda group: group['title'].lower())
         return songs
