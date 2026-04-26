@@ -62,7 +62,7 @@ def save_config(cfg: dict) -> None:
 
 def sadd(win, y: int, x: int, s: str, attr: int = 0) -> None:
     h, w = win.getmaxyx()
-    if y < 0 or y >= h - 1 or x < 0 or x >= w:
+    if y < 0 or y >= h or x < 0 or x >= w:
         return
     s = s[: w - x]
     try:

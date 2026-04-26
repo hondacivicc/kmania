@@ -66,7 +66,7 @@ def _save_score(bm_path: str, score: int, counts: dict, max_combo: int) -> None:
 
 def _sadd(win, y, x, s, attr=0):
     h, w = win.getmaxyx()
-    if y < 0 or y >= h - 1 or x < 0 or x >= w:
+    if y < 0 or y >= h or x < 0 or x >= w:
         return
     try:
         win.addstr(y, x, s[:w - x], attr)
@@ -267,11 +267,13 @@ def run_rhythm(stdscr, cfg: dict, bm_path: str) -> None:
     press_effects: list[tuple] = []
     center_popup = None
     show_stats = False  # Toggle with Tab key
+    skip_silence_available = False
+    skip_to_time = 0.0
 
     popup_duration = max(0.05, 30.0 / max(1.0, bm.bpm))
 
     def sync_cfg():
-        nonlocal keybinds, num_keys, speed, approach_sec, note_rows, note_h, show_hit_rating, show_combo, one_tap_holds, song_volume, hitsound_volume, hitsound_template, keymap, skin, field_width, universal_offset, note_times, tail_times
+        nonlocal keybinds, num_keys, speed, approach_sec, note_rows, note_h, show_hit_rating, show_combo, one_tap_holds, song_volume, hitsound_volume, hitsound_template, keymap, skin, field_width, universal_offset, note_times, tail_times, skip_silence_available, skip_to_time
         keybinds = cfg.get('keybinds', ['d', 'f', 'j', 'k', 'g', 'h', 'v', 'n'])
         num_keys = bm.num_lanes
         speed = max(0.5, float(cfg.get('speed', 1.5)))
